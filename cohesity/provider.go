@@ -62,6 +62,11 @@ func Provider() *schema.Provider {
 			"cohesity_syslog_server":                resourceCohesitySyslogServer(),
 			"cohesity_configure_notification_rules": resourceCohesityConfigureNotificationRules(),
 			"cohesity_backup_policy":                resourceCohesityBackupPolicy(),
+			"cohesity_source_mssql_cluster":         resourceMSSQLCluster(),
+			"cohesity_mssql_protection_group":       resourceMSSQLProtectionGroup(),
+		},
+		DataSourcesMap: map[string]*schema.Resource{
+			"cohesity_mssql_instance": dataMSSQLInstance(),
 		},
 		ConfigureContextFunc: providerConfigure,
 	}
