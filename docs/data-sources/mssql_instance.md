@@ -8,8 +8,9 @@ description: "Finds a SQL instance under a Cohesity Windows cluster registration
 
 Look up one SQL instance by its discovered name within one Windows cluster
 registration. Missing or ambiguous matches fail rather than falling back to
-the whole cluster or an individual database. The source must have completed
-application discovery.
+the whole cluster or an individual database. If the instance has not appeared
+yet, Terraform retries for up to two minutes. API errors and ambiguous names
+fail immediately.
 
 - `source_registration_id` (Required) — Cohesity Windows cluster registration ID.
 - `name` (Required) — Exact instance name as shown in Cohesity (case insensitive).

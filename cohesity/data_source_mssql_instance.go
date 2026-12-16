@@ -2,11 +2,13 @@ package cohesity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
@@ -25,14 +27,14 @@ type sqlSourceNode struct {
 	ApplicationNodes []sqlSourceNode `json:"applicationNodes"`
 }
 
-func findSQLInstance(nodes []sqlSourceNode, registrationID int64, name string) (int64, error) {
+func sqlInstances(nodes []sqlSourceNode, registrationID int64, match func(int64, string) bool) map[int64]struct{} {
 	matches := map[int64]struct{}{}
 	var visit func([]sqlSourceNode, bool)
 	visit = func(branch []sqlSourceNode, inCluster bool) {
 		for _, node := range branch {
 			source := node.ProtectionSource
 			scoped := inCluster || source.ID == registrationID
-			if scoped && source.ID > 0 && source.SQL != nil && source.SQL.Type == "kInstance" && strings.EqualFold(source.SQL.Name, name) {
+			if scoped && source.ID > 0 && source.SQL != nil && source.SQL.Type == "kInstance" && match(source.ID, source.SQL.Name) {
 				matches[source.ID] = struct{}{}
 			}
 			visit(node.Nodes, scoped)
@@ -40,6 +42,16 @@ func findSQLInstance(nodes []sqlSourceNode, registrationID int64, name string) (
 		}
 	}
 	visit(nodes, false)
+	return matches
+}
+
+var errSQLInstanceNotDiscovered = errors.New("SQL instance has not been discovered")
+
+func findSQLInstance(nodes []sqlSourceNode, registrationID int64, name string) (int64, error) {
+	matches := sqlInstances(nodes, registrationID, func(_ int64, candidate string) bool { return strings.EqualFold(candidate, name) })
+	if len(matches) == 0 {
+		return 0, fmt.Errorf("%w: %q under source registration %d", errSQLInstanceNotDiscovered, name, registrationID)
+	}
 	if len(matches) != 1 {
 		return 0, fmt.Errorf("expected one SQL instance %q under source registration %d, found %d; verify discovery before applying protection", name, registrationID, len(matches))
 	}
@@ -47,6 +59,36 @@ func findSQLInstance(nodes []sqlSourceNode, registrationID int64, name string) (
 		return id, nil
 	}
 	return 0, nil
+}
+
+func fetchSQLSourceTree(ctx context.Context, c *client, id string) ([]sqlSourceNode, error) {
+	if _, _, err := fetchMSSQLCluster(ctx, c, id); err != nil {
+		return nil, err
+	}
+	params := url.Values{"id": {id}}
+	var nodes []sqlSourceNode
+	_, err := c.sqlRequest(ctx, http.MethodGet, "/irisservices/api/v1/public/protectionSources?"+params.Encode(), nil, &nodes)
+	return nodes, err
+}
+
+func discoverSQLInstance(ctx context.Context, c *client, id int64, name string, interval, timeout time.Duration) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for {
+		nodes, err := fetchSQLSourceTree(ctx, c, strconv.FormatInt(id, 10))
+		if err != nil {
+			return 0, err
+		}
+		instance, err := findSQLInstance(nodes, id, name)
+		if !errors.Is(err, errSQLInstanceNotDiscovered) {
+			return instance, err
+		}
+		select {
+		case <-ctx.Done():
+			return 0, fmt.Errorf("waiting for Cohesity discovery: %w (%w)", err, ctx.Err())
+		case <-time.After(interval):
+		}
+	}
 }
 
 func dataMSSQLInstance() *schema.Resource {
@@ -71,15 +113,7 @@ func readMSSQLInstance(ctx context.Context, d *schema.ResourceData, meta interfa
 	if err != nil || id <= 0 {
 		return diag.Errorf("source_registration_id must be a positive integer")
 	}
-	if _, _, err := fetchMSSQLCluster(ctx, c, raw); err != nil {
-		return diag.FromErr(err)
-	}
-	params := url.Values{"id": {raw}}
-	var nodes []sqlSourceNode
-	if _, err := c.sqlRequest(ctx, http.MethodGet, "/irisservices/api/v1/public/protectionSources?"+params.Encode(), nil, &nodes); err != nil {
-		return diag.FromErr(err)
-	}
-	instanceID, err := findSQLInstance(nodes, id, d.Get("name").(string))
+	instanceID, err := discoverSQLInstance(ctx, c, id, d.Get("name").(string), 5*time.Second, 2*time.Minute)
 	if err != nil {
 		return diag.FromErr(err)
 	}

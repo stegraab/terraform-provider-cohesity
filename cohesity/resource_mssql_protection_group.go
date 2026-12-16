@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
@@ -43,15 +45,71 @@ func resourceMSSQLProtectionGroup() *schema.Resource {
 		ReadContext:   readMSSQLGroup,
 		UpdateContext: saveMSSQLGroup,
 		DeleteContext: deleteMSSQLGroup,
-		Importer:      &schema.ResourceImporter{StateContext: schema.ImportStatePassthroughContext},
+		Importer:      &schema.ResourceImporter{StateContext: importMSSQLGroup},
 		Schema: map[string]*schema.Schema{
-			"name":               {Type: schema.TypeString, Required: true, ValidateFunc: validation.StringIsNotWhiteSpace},
-			"policy_id":          {Type: schema.TypeString, Required: true, ValidateFunc: validation.StringIsNotWhiteSpace},
-			"storage_domain_id":  {Type: schema.TypeInt, Required: true, ForceNew: true, ValidateFunc: validation.IntAtLeast(1)},
-			"instance_object_id": {Type: schema.TypeInt, Required: true, ForceNew: true, ValidateFunc: validation.IntAtLeast(1), Description: "Cohesity object ID from the MSSQL instance data source."},
-			"paused":             {Type: schema.TypeBool, Optional: true, Default: false},
+			"name":                   {Type: schema.TypeString, Required: true, ValidateFunc: validation.StringIsNotWhiteSpace},
+			"policy_id":              {Type: schema.TypeString, Required: true, ValidateFunc: validation.StringIsNotWhiteSpace},
+			"storage_domain_id":      {Type: schema.TypeInt, Required: true, ForceNew: true, ValidateFunc: validation.IntAtLeast(1)},
+			"instance_object_id":     {Type: schema.TypeInt, Required: true, ForceNew: true, ValidateFunc: validation.IntAtLeast(1), Description: "Cohesity object ID from the MSSQL instance data source."},
+			"source_registration_id": {Type: schema.TypeString, Required: true, ForceNew: true, Description: "Windows cluster registration that must contain the protected SQL instance."},
+			"paused":                 {Type: schema.TypeBool, Optional: true, Default: false},
 		},
 	}
+}
+
+func validateSQLGroupTarget(ctx context.Context, c *client, registration string, objectID int64) error {
+	id, err := strconv.ParseInt(registration, 10, 64)
+	if err != nil || id <= 0 {
+		return fmt.Errorf("source_registration_id must be a positive integer")
+	}
+	nodes, err := fetchSQLSourceTree(ctx, c, registration)
+	if err != nil {
+		return err
+	}
+	matches := sqlInstances(nodes, id, func(candidate int64, _ string) bool { return candidate == objectID })
+	if len(matches) != 1 {
+		return fmt.Errorf("object %d is not a SQL instance under source registration %d", objectID, id)
+	}
+	return nil
+}
+
+func importMSSQLGroup(ctx context.Context, d *schema.ResourceData, meta interface{}) ([]*schema.ResourceData, error) {
+	registration, rest, ok := strings.Cut(d.Id(), "/")
+	object, groupID, hasGroup := strings.Cut(rest, "/")
+	expected, err := strconv.ParseInt(object, 10, 64)
+	if !ok || !hasGroup || err != nil || expected <= 0 || !sqlGroupID.MatchString(groupID) {
+		return nil, fmt.Errorf("import ID must be <source_registration_id>/<instance_object_id>/<protection_group_id>")
+	}
+	c, err := mssqlClient(meta)
+	if err != nil {
+		return nil, err
+	}
+	group, _, err := fetchMSSQLGroup(ctx, c, groupID)
+	if err != nil {
+		return nil, err
+	}
+	if group.MSSQL.Native.Objects[0].ID != expected {
+		return nil, fmt.Errorf("protection group %s does not protect the specified object %d", groupID, expected)
+	}
+	if err := validateSQLGroupTarget(ctx, c, registration, expected); err != nil {
+		return nil, err
+	}
+	if err := d.Set("source_registration_id", registration); err != nil {
+		return nil, err
+	}
+	if err := d.Set("instance_object_id", expected); err != nil {
+		return nil, err
+	}
+	d.SetId(groupID)
+	return []*schema.ResourceData{d}, nil
+}
+
+func checkSQLGroupTarget(group sqlProtectionGroup, expected int64) error {
+	actual := group.MSSQL.Native.Objects[0].ID
+	if actual != expected {
+		return fmt.Errorf("protection group %s targets object %d instead of recorded object %d; reconcile the group explicitly before retrying", group.ID, actual, expected)
+	}
+	return nil
 }
 
 func fetchMSSQLGroup(ctx context.Context, c *client, id string) (sqlProtectionGroup, int, error) {
@@ -79,15 +137,19 @@ func saveMSSQLGroup(ctx context.Context, d *schema.ResourceData, meta interface{
 	request.Paused = d.Get("paused").(bool)
 	request.Environment = "kSQL"
 	request.MSSQL.ProtectionType = "kNative"
-	request.MSSQL.Native.Objects = []sqlProtectionObject{{ID: int64(d.Get("instance_object_id").(int))}}
+	expected := int64(d.Get("instance_object_id").(int))
+	if err := validateSQLGroupTarget(ctx, c, d.Get("source_registration_id").(string), expected); err != nil {
+		return diag.FromErr(err)
+	}
+	request.MSSQL.Native.Objects = []sqlProtectionObject{{ID: expected}}
 	method, path := http.MethodPost, sqlGroupsPath
 	if d.Id() != "" {
 		existing, _, err := fetchMSSQLGroup(ctx, c, d.Id())
 		if err != nil {
 			return diag.FromErr(err)
 		}
-		if existing.MSSQL.Native.Objects[0].ID != request.MSSQL.Native.Objects[0].ID {
-			return diag.Errorf("protection group instance changed remotely; refusing to overwrite it")
+		if err := checkSQLGroupTarget(existing, expected); err != nil {
+			return diag.FromErr(err)
 		}
 		request.LastModified = existing.LastModified
 		method, path = http.MethodPut, sqlGroupsPath+"/"+url.PathEscape(d.Id())
@@ -116,9 +178,12 @@ func readMSSQLGroup(ctx context.Context, d *schema.ResourceData, meta interface{
 	if err != nil {
 		return diag.FromErr(err)
 	}
+	if err := checkSQLGroupTarget(group, int64(d.Get("instance_object_id").(int))); err != nil {
+		return diag.FromErr(err)
+	}
 	for name, value := range map[string]interface{}{
 		"name": group.Name, "policy_id": group.PolicyID, "storage_domain_id": group.StorageDomain,
-		"instance_object_id": group.MSSQL.Native.Objects[0].ID, "paused": group.Paused,
+		"paused": group.Paused,
 	} {
 		if err := d.Set(name, value); err != nil {
 			return diag.FromErr(err)
@@ -132,11 +197,14 @@ func deleteMSSQLGroup(ctx context.Context, d *schema.ResourceData, meta interfac
 	if err != nil {
 		return diag.FromErr(err)
 	}
-	_, status, err := fetchMSSQLGroup(ctx, c, d.Id())
+	group, status, err := fetchMSSQLGroup(ctx, c, d.Id())
 	if status == http.StatusNotFound {
 		return nil
 	}
 	if err != nil {
+		return diag.FromErr(err)
+	}
+	if err := checkSQLGroupTarget(group, int64(d.Get("instance_object_id").(int))); err != nil {
 		return diag.FromErr(err)
 	}
 	status, err = c.sqlRequest(ctx, http.MethodDelete, sqlGroupsPath+"/"+url.PathEscape(d.Id())+"?deleteSnapshots=false", nil, nil)
