@@ -80,7 +80,7 @@ func importMSSQLGroup(ctx context.Context, d *schema.ResourceData, meta interfac
 	if !ok || !hasGroup || err != nil || expected <= 0 || !sqlGroupID.MatchString(groupID) {
 		return nil, fmt.Errorf("import ID must be <source_registration_id>/<instance_object_id>/<protection_group_id>")
 	}
-	c, err := mssqlClient(meta)
+	c, err := apiKeyClient(meta)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +117,7 @@ func fetchMSSQLGroup(ctx context.Context, c *client, id string) (sqlProtectionGr
 	if !sqlGroupID.MatchString(id) {
 		return group, 0, fmt.Errorf("invalid Cohesity protection group ID")
 	}
-	status, err := c.sqlRequest(ctx, http.MethodGet, sqlGroupsPath+"/"+url.PathEscape(id), nil, &group)
+	status, err := c.apiKeyRequest(ctx, http.MethodGet, sqlGroupsPath+"/"+url.PathEscape(id), nil, &group)
 	if err == nil && (group.ID != id || group.Environment != "kSQL" || group.MSSQL.ProtectionType != "kNative" ||
 		len(group.MSSQL.Native.Objects) != 1 || group.MSSQL.Native.Objects[0].ID <= 0) {
 		err = fmt.Errorf("protection group %s is not a native MSSQL group with one protected object", id)
@@ -126,7 +126,7 @@ func fetchMSSQLGroup(ctx context.Context, c *client, id string) (sqlProtectionGr
 }
 
 func saveMSSQLGroup(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
-	c, err := mssqlClient(meta)
+	c, err := apiKeyClient(meta)
 	if err != nil {
 		return diag.FromErr(err)
 	}
@@ -155,7 +155,7 @@ func saveMSSQLGroup(ctx context.Context, d *schema.ResourceData, meta interface{
 		method, path = http.MethodPut, sqlGroupsPath+"/"+url.PathEscape(d.Id())
 	}
 	var response sqlProtectionGroup
-	if _, err := c.sqlRequest(ctx, method, path, request, &response); err != nil {
+	if _, err := c.apiKeyRequest(ctx, method, path, request, &response); err != nil {
 		return diag.FromErr(err)
 	}
 	if !sqlGroupID.MatchString(response.ID) || (d.Id() != "" && d.Id() != response.ID) {
@@ -166,7 +166,7 @@ func saveMSSQLGroup(ctx context.Context, d *schema.ResourceData, meta interface{
 }
 
 func readMSSQLGroup(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
-	c, err := mssqlClient(meta)
+	c, err := apiKeyClient(meta)
 	if err != nil {
 		return diag.FromErr(err)
 	}
@@ -193,7 +193,7 @@ func readMSSQLGroup(ctx context.Context, d *schema.ResourceData, meta interface{
 }
 
 func deleteMSSQLGroup(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
-	c, err := mssqlClient(meta)
+	c, err := apiKeyClient(meta)
 	if err != nil {
 		return diag.FromErr(err)
 	}
@@ -207,7 +207,7 @@ func deleteMSSQLGroup(ctx context.Context, d *schema.ResourceData, meta interfac
 	if err := checkSQLGroupTarget(group, int64(d.Get("instance_object_id").(int))); err != nil {
 		return diag.FromErr(err)
 	}
-	status, err = c.sqlRequest(ctx, http.MethodDelete, sqlGroupsPath+"/"+url.PathEscape(d.Id())+"?deleteSnapshots=false", nil, nil)
+	status, err = c.apiKeyRequest(ctx, http.MethodDelete, sqlGroupsPath+"/"+url.PathEscape(d.Id())+"?deleteSnapshots=false", nil, nil)
 	if status == http.StatusNotFound {
 		return nil
 	}

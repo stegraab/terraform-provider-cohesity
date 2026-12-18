@@ -11,14 +11,14 @@ import (
 	"github.com/terraform-providers/terraform-provider-cohesity/cohesity/utils"
 )
 
-func mssqlClient(meta interface{}) (*client, error) {
+func apiKeyClient(meta interface{}) (*client, error) {
 	cfg := meta.(utils.Config)
 	return newClient(cfg.Endpoint, cfg.APIKey, cfg.CACertificatePEM, "")
 }
 
-// sqlRequest deliberately omits response bodies from API errors. They can
-// contain details about SQL hosts outside the requested protection scope.
-func (c *client) sqlRequest(ctx context.Context, method, path string, payload, result interface{}) (int, error) {
+// apiKeyRequest omits response bodies from API errors to avoid disclosing
+// details about objects outside the requested scope.
+func (c *client) apiKeyRequest(ctx context.Context, method, path string, payload, result interface{}) (int, error) {
 	var body io.Reader
 	if payload != nil {
 		raw, err := json.Marshal(payload)
