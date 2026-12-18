@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
@@ -25,6 +26,7 @@ func TestMSSQLFCIRegistersAndSelectsOnlyOneInstance(t *testing.T) {
 	    {"preferredAddress":"widdbstst02.example.test","isPreferredEndpoint":true}
 	  ]}}
 	]}}`
+	var reads atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("apiKey") != "test-key" {
 			http.Error(w, "missing key", http.StatusUnauthorized)
@@ -61,17 +63,23 @@ func TestMSSQLFCIRegistersAndSelectsOnlyOneInstance(t *testing.T) {
 			}
 			fmt.Fprint(w, `{"id":3454}`)
 		case "GET " + sourceRegistrationsPath + "/3454":
-			fmt.Fprintf(w, `{"id":3454,"environment":"kPhysical","physicalParams":{"endpoint":%q,"physicalType":"kHost","hostType":"kWindows","applications":["kSQL"]}}`, listener)
-		case "GET /irisservices/api/v1/public/protectionSources/applicationServers":
-			if r.URL.Query().Get("protectionSourceId") != "3454" || r.URL.Query().Get("application") != "kSQL" {
+			kind := "kWindowsCluster"
+			if reads.Add(1) == 1 {
+				kind = "kHost"
+			}
+			fmt.Fprintf(w, `{"id":3454,"environment":"kPhysical","physicalParams":{"endpoint":%q,"physicalType":%q,"hostType":"kWindows","applications":["kSQL"]}}`, listener, kind)
+		case "GET /irisservices/api/v1/public/protectionSources":
+			if r.URL.Query().Get("id") != "3454" {
 				t.Error("SQL discovery must be scoped to the new source")
 			}
 			fmt.Fprint(w, `[
-			  {"registeredProtectionSource":{"id":3454},"applicationServer":{"nodes":[
-			    {"protectionSource":{"id":101,"sqlProtectionSource":{"type":"kInstance","name":"H\u0000A\u0000T\u0000E\u0000S\u0000T\u0000"}}},
-			    {"protectionSource":{"id":102,"sqlProtectionSource":{"type":"kInstance","name":"HATEST2"}}}
-			  ]}},
-			  {"registeredProtectionSource":{"id":3453},"applicationServer":{"protectionSource":{"id":201,"sqlProtectionSource":{"type":"kInstance","name":"HATEST"}}}}
+			  {"protectionSource":{"id":3454},"applicationNodes":[
+			    {"protectionSource":{"id":101,"sqlProtectionSource":{"type":"kInstance","name":"HATEST"}}}
+			  ]},
+			  {"protectionSource":{"id":3453},"applicationNodes":[
+			    {"protectionSource":{"id":102,"sqlProtectionSource":{"type":"kInstance","name":"HATEST2"}}},
+			    {"protectionSource":{"id":201,"sqlProtectionSource":{"type":"kInstance","name":"HATEST"}}}
+			  ]}
 			]`)
 		case "DELETE " + sourceRegistrationsPath + "/3454":
 			w.WriteHeader(http.StatusNoContent)
