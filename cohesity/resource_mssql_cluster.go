@@ -27,13 +27,15 @@ type sqlRegistration struct {
 
 func resourceMSSQLCluster() *schema.Resource {
 	return &schema.Resource{
-		Description:   "Registers a Windows failover cluster as an MSSQL source without taking over existing agent registrations.",
+		Description:   "Registers a Windows failover cluster or a selected SQL failover cluster instance without taking over existing agent registrations.",
 		CreateContext: createMSSQLCluster,
 		ReadContext:   readMSSQLCluster,
 		DeleteContext: deleteMSSQLCluster,
 		Importer:      &schema.ResourceImporter{StateContext: schema.ImportStatePassthroughContext},
 		Schema: map[string]*schema.Schema{
-			"endpoint": {Type: schema.TypeString, Required: true, ForceNew: true, ValidateFunc: validation.StringIsNotWhiteSpace, Description: "WSFC management DNS name, not a member node or SQL listener."},
+			"endpoint":              {Type: schema.TypeString, Required: true, ForceNew: true, ValidateFunc: validation.StringIsNotWhiteSpace, Description: "WSFC management DNS name, not a member node or SQL listener."},
+			"instance_name":         {Type: schema.TypeString, Optional: true, ForceNew: true, ValidateFunc: validation.StringIsNotWhiteSpace, Description: "Exact SQL failover instance name. When set, discover and register only the listener for that instance."},
+			"registration_endpoint": {Type: schema.TypeString, Computed: true, Description: "Endpoint of the registered source, which is the selected FCI listener when instance_name is set."},
 		},
 	}
 }
@@ -43,9 +45,21 @@ func createMSSQLCluster(ctx context.Context, d *schema.ResourceData, meta interf
 	if err != nil {
 		return diag.FromErr(err)
 	}
+	endpoint := d.Get("endpoint").(string)
+	if instance := d.Get("instance_name").(string); instance != "" {
+		id, listener, err := registerSQLFCI(ctx, c, endpoint, instance)
+		if err != nil {
+			return diag.FromErr(err)
+		}
+		d.SetId(strconv.FormatInt(id, 10))
+		if err := d.Set("registration_endpoint", listener); err != nil {
+			return diag.FromErr(err)
+		}
+		return readMSSQLCluster(ctx, d, meta)
+	}
 	var request, response sqlRegistration
 	request.Environment = "kPhysical"
-	request.Physical.Endpoint = d.Get("endpoint").(string)
+	request.Physical.Endpoint = endpoint
 	request.Physical.HostType = "kWindows"
 	request.Physical.PhysicalType = "kWindowsCluster"
 	request.Physical.Applications = []string{"kSQL"}
@@ -59,7 +73,7 @@ func createMSSQLCluster(ctx context.Context, d *schema.ResourceData, meta interf
 	return readMSSQLCluster(ctx, d, meta)
 }
 
-func fetchMSSQLCluster(ctx context.Context, c *client, id string) (sqlRegistration, int, error) {
+func fetchWindowsSQLRegistration(ctx context.Context, c *client, id string) (sqlRegistration, int, error) {
 	var source sqlRegistration
 	if n, err := strconv.ParseInt(id, 10, 64); err != nil || n <= 0 {
 		return source, 0, fmt.Errorf("source registration ID must be a positive integer")
@@ -73,11 +87,23 @@ func fetchMSSQLCluster(ctx context.Context, c *client, id string) (sqlRegistrati
 	for _, app := range p.Applications {
 		isSQL = isSQL || app == "kSQL"
 	}
+	isWindows := p.PhysicalType == "kWindowsCluster" || (p.PhysicalType == "kHost" && p.HostType == "kWindows")
 	if strconv.FormatInt(source.ID, 10) != id || (source.Environment != "kPhysical" && source.Environment != "kSQL") ||
-		p.PhysicalType != "kWindowsCluster" || !isSQL || strings.TrimSpace(p.Endpoint) == "" {
-		return source, status, fmt.Errorf("source %s is not a Windows cluster registered for MSSQL", id)
+		!isWindows || !isSQL || strings.TrimSpace(p.Endpoint) == "" {
+		return source, status, fmt.Errorf("source %s is not a Windows source registered for MSSQL", id)
 	}
 	return source, status, nil
+}
+
+func validateMSSQLRegistration(source sqlRegistration, instance, listener string) error {
+	if instance == "" {
+		if source.Physical.PhysicalType != "kWindowsCluster" {
+			return fmt.Errorf("source %d is not a Windows cluster registered for MSSQL", source.ID)
+		}
+	} else if listener == "" || !strings.EqualFold(listener, source.Physical.Endpoint) {
+		return fmt.Errorf("source %d does not match the recorded listener for SQL failover instance %q", source.ID, instance)
+	}
+	return nil
 }
 
 func readMSSQLCluster(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
@@ -85,12 +111,22 @@ func readMSSQLCluster(ctx context.Context, d *schema.ResourceData, meta interfac
 	if err != nil {
 		return diag.FromErr(err)
 	}
-	source, status, err := fetchMSSQLCluster(ctx, c, d.Id())
+	source, status, err := fetchWindowsSQLRegistration(ctx, c, d.Id())
 	if status == http.StatusNotFound {
 		d.SetId("")
 		return nil
 	}
 	if err != nil {
+		return diag.FromErr(err)
+	}
+	instance := d.Get("instance_name").(string)
+	if err := validateMSSQLRegistration(source, instance, d.Get("registration_endpoint").(string)); err != nil {
+		return diag.FromErr(err)
+	}
+	if instance != "" {
+		return nil
+	}
+	if err := d.Set("registration_endpoint", source.Physical.Endpoint); err != nil {
 		return diag.FromErr(err)
 	}
 	return diag.FromErr(d.Set("endpoint", source.Physical.Endpoint))
@@ -101,11 +137,14 @@ func deleteMSSQLCluster(ctx context.Context, d *schema.ResourceData, meta interf
 	if err != nil {
 		return diag.FromErr(err)
 	}
-	_, status, err := fetchMSSQLCluster(ctx, c, d.Id())
+	source, status, err := fetchWindowsSQLRegistration(ctx, c, d.Id())
 	if status == http.StatusNotFound {
 		return nil
 	}
 	if err != nil {
+		return diag.FromErr(err)
+	}
+	if err := validateMSSQLRegistration(source, d.Get("instance_name").(string), d.Get("registration_endpoint").(string)); err != nil {
 		return diag.FromErr(err)
 	}
 	status, err = c.apiKeyRequest(ctx, http.MethodDelete, sourceRegistrationsPath+"/"+d.Id(), nil, nil)
