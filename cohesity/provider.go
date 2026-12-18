@@ -12,8 +12,8 @@ import (
 func Provider() *schema.Provider {
 	return &schema.Provider{
 		Schema: map[string]*schema.Schema{
-			"endpoint":                  {Type: schema.TypeString, Optional: true, Description: "HTTPS origin for certificate management. Defaults to https://cluster_vip."},
-			"api_key":                   {Type: schema.TypeString, Optional: true, Sensitive: true, DefaultFunc: schema.EnvDefaultFunc("COHESITY_API_KEY", ""), Description: "API key with CLUSTER_VIEW and CLUSTER_MODIFY for web server certificate management. Other resources require username/password authentication."},
+			"endpoint":                  {Type: schema.TypeString, Optional: true, Description: "HTTPS origin for API-key requests. Defaults to https://cluster_vip."},
+			"api_key":                   {Type: schema.TypeString, Optional: true, Sensitive: true, DefaultFunc: schema.EnvDefaultFunc("COHESITY_API_KEY", ""), Description: "API key for web server certificate management, MSSQL protection, and backup policies. Other resources may require username/password authentication."},
 			"ca_certificate_pem":        {Type: schema.TypeString, Optional: true, Description: "Additional trusted CA certificates for certificate management."},
 			"bootstrap_certificate_pem": {Type: schema.TypeString, Optional: true, Description: "PEM bundle of explicitly verified existing server leaves, accepted only when normal CA validation fails."},
 			"cluster_vip": {

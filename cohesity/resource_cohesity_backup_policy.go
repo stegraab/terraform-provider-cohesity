@@ -2,7 +2,6 @@ package cohesity
 
 import (
 	"context"
-	"log"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
@@ -510,14 +509,12 @@ func fullScheduleSchema() *schema.Resource {
 
 func resourceCohesityBackupPolicyCreate(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
 	config := m.(utils.Config)
-	client, err := services.NewCohesityClientV2(config)
+	client, err := newBackupPolicyClient(ctx, config)
 	if err != nil {
 		return diag.FromErr(err)
 	}
-	ProtectionPolicyRequest := services.BuildProtectionPolicyRequest(d)
-	log.Printf("[INFO] Creating backup policy : %+v, %+v, %+v \n done", ProtectionPolicyRequest, ProtectionPolicyRequest.BackupPolicy.Regular.Incremental.Schedule, *ProtectionPolicyRequest.BackupPolicy.Regular.Incremental.Schedule.Unit)
 	// Call the Cohesity API to create the backup policy
-	id, err := client.CreateProtectionPolicy(ProtectionPolicyRequest)
+	id, err := client.CreateProtectionPolicy(services.BuildProtectionPolicyRequest(d))
 	if err != nil {
 		return diag.FromErr(err)
 	}
@@ -531,7 +528,7 @@ func resourceCohesityBackupPolicyCreate(ctx context.Context, d *schema.ResourceD
 func resourceCohesityBackupPolicyRead(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
 	// Initialize the Cohesity client
 	config := m.(utils.Config)
-	client, err := services.NewCohesityClientV2(config)
+	client, err := newBackupPolicyClient(ctx, config)
 	if err != nil {
 		return diag.FromErr(err)
 	}
@@ -543,9 +540,6 @@ func resourceCohesityBackupPolicyRead(ctx context.Context, d *schema.ResourceDat
 	if err != nil {
 		return diag.FromErr(err)
 	}
-	// log.Printf("[INFO] Getting backup policy : %+v, %+v, %+v \n done", policy, *policy.ProtectionPolicy.Version, *policy.BackupPolicy.Regular)
-
-	// policy := policyResp.ProtectionPolicy
 	d.Set("name", policy.Name)
 	d.Set("description", policy.Description)
 	d.Set("data_lock", policy.DataLock)
@@ -661,7 +655,7 @@ func resourceCohesityBackupPolicyRead(ctx context.Context, d *schema.ResourceDat
 func resourceCohesityBackupPolicyUpdate(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
 	// Initialize the Cohesity client
 	config := m.(utils.Config)
-	client, err := services.NewCohesityClientV2(config)
+	client, err := newBackupPolicyClient(ctx, config)
 	if err != nil {
 		return diag.FromErr(err)
 	}
@@ -669,7 +663,6 @@ func resourceCohesityBackupPolicyUpdate(ctx context.Context, d *schema.ResourceD
 	policyID := d.Id()
 
 	policy := services.BuildProtectionPolicyRequest(d)
-	log.Printf("[INFO] Updating backup policy : %+v, %+v, %+v \n done", policy, *policy.ProtectionPolicy.Version, *policy.BackupPolicy.Regular)
 
 	// Call the Cohesity API to update the backup policy
 	err = client.UpdateProtectionPolicy(policyID, policy)
@@ -683,7 +676,7 @@ func resourceCohesityBackupPolicyUpdate(ctx context.Context, d *schema.ResourceD
 func resourceCohesityBackupPolicyDelete(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
 	// Initialize the Cohesity client
 	config := m.(utils.Config)
-	client, err := services.NewCohesityClientV2(config)
+	client, err := newBackupPolicyClient(ctx, config)
 	if err != nil {
 		return diag.FromErr(err)
 	}

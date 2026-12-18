@@ -67,7 +67,7 @@ func fetchSQLSourceTree(ctx context.Context, c *client, id string) ([]sqlSourceN
 	}
 	params := url.Values{"id": {id}}
 	var nodes []sqlSourceNode
-	_, err := c.sqlRequest(ctx, http.MethodGet, "/irisservices/api/v1/public/protectionSources?"+params.Encode(), nil, &nodes)
+	_, err := c.apiKeyRequest(ctx, http.MethodGet, "/irisservices/api/v1/public/protectionSources?"+params.Encode(), nil, &nodes)
 	return nodes, err
 }
 
@@ -104,7 +104,7 @@ func dataMSSQLInstance() *schema.Resource {
 }
 
 func readMSSQLInstance(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
-	c, err := mssqlClient(meta)
+	c, err := apiKeyClient(meta)
 	if err != nil {
 		return diag.FromErr(err)
 	}

@@ -8,7 +8,10 @@ description: |-
 
 # cohesity_backup_policy (Resource)
 
-
+Backup policies support `COHESITY_API_KEY` with applicable protection-policy
+permissions. Configure the provider's HTTPS `endpoint` and supply
+`ca_certificate_pem` if the cluster uses a private CA. Username/password
+authentication remains available when no API key is configured.
 
 ## Example Usage
 

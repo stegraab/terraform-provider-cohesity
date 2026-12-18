@@ -39,7 +39,7 @@ func resourceMSSQLCluster() *schema.Resource {
 }
 
 func createMSSQLCluster(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
-	c, err := mssqlClient(meta)
+	c, err := apiKeyClient(meta)
 	if err != nil {
 		return diag.FromErr(err)
 	}
@@ -49,7 +49,7 @@ func createMSSQLCluster(ctx context.Context, d *schema.ResourceData, meta interf
 	request.Physical.HostType = "kWindows"
 	request.Physical.PhysicalType = "kWindowsCluster"
 	request.Physical.Applications = []string{"kSQL"}
-	if _, err := c.sqlRequest(ctx, http.MethodPost, sourceRegistrationsPath, request, &response); err != nil {
+	if _, err := c.apiKeyRequest(ctx, http.MethodPost, sourceRegistrationsPath, request, &response); err != nil {
 		return diag.FromErr(err)
 	}
 	if response.ID <= 0 {
@@ -64,7 +64,7 @@ func fetchMSSQLCluster(ctx context.Context, c *client, id string) (sqlRegistrati
 	if n, err := strconv.ParseInt(id, 10, 64); err != nil || n <= 0 {
 		return source, 0, fmt.Errorf("source registration ID must be a positive integer")
 	}
-	status, err := c.sqlRequest(ctx, http.MethodGet, sourceRegistrationsPath+"/"+id, nil, &source)
+	status, err := c.apiKeyRequest(ctx, http.MethodGet, sourceRegistrationsPath+"/"+id, nil, &source)
 	if err != nil {
 		return source, status, err
 	}
@@ -81,7 +81,7 @@ func fetchMSSQLCluster(ctx context.Context, c *client, id string) (sqlRegistrati
 }
 
 func readMSSQLCluster(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
-	c, err := mssqlClient(meta)
+	c, err := apiKeyClient(meta)
 	if err != nil {
 		return diag.FromErr(err)
 	}
@@ -97,7 +97,7 @@ func readMSSQLCluster(ctx context.Context, d *schema.ResourceData, meta interfac
 }
 
 func deleteMSSQLCluster(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
-	c, err := mssqlClient(meta)
+	c, err := apiKeyClient(meta)
 	if err != nil {
 		return diag.FromErr(err)
 	}
@@ -108,7 +108,7 @@ func deleteMSSQLCluster(ctx context.Context, d *schema.ResourceData, meta interf
 	if err != nil {
 		return diag.FromErr(err)
 	}
-	status, err = c.sqlRequest(ctx, http.MethodDelete, sourceRegistrationsPath+"/"+d.Id(), nil, nil)
+	status, err = c.apiKeyRequest(ctx, http.MethodDelete, sourceRegistrationsPath+"/"+d.Id(), nil, nil)
 	if status == http.StatusNotFound {
 		return nil
 	}
